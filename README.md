@@ -60,7 +60,7 @@ userId,movieId,rating,timestamp
 - **8,753 distinct movies**
 - Ratings from `0.5` to `5.0` in steps of `0.5`
 
-The scripts map a user ID to a matrix row with `userId - 2`, so they rely on user IDs being contiguous and starting at 2.
+The scripts map user and movie IDs to matrix rows and columns with lookup tables, so IDs do not need to be contiguous.
 
 ### `ratings_test.txt`
 
@@ -103,12 +103,15 @@ cd movie-recommendation-systems
 **File:** `collaborative filtering.py`
 
 ```bash
-python3 "collaborative filtering.py" ratings.txt
+python3 "collaborative filtering.py" ratings.txt        # user 600 (default)
+python3 "collaborative filtering.py" ratings.txt 42     # any other user
 ```
+
+It runs in about 13 seconds.
 
 The script builds a **utility matrix** (users x movies, `0` where a rating is missing), then normalizes it by subtracting each user's average rating from their known ratings. This removes the effect of generous vs. strict raters.
 
-It then produces recommendations for **user 600**, among movies with **ID 1000 or lower**, in two ways.
+It then produces recommendations for **user 600** (or the user ID you pass), among movies with **ID 1000 or lower** that the user **has not rated yet**, in two ways. Users or movies whose normalized vector is all zeros (for example someone who gave every movie the same rating) have no defined cosine similarity and are skipped.
 
 ### User-based
 
@@ -133,7 +136,7 @@ Ten lines: the first five are the user-based recommendations, the last five are 
 ...
 ```
 
-To recommend for a different user, change `600` in the last block of the script.
+Ties are broken by the lower movie ID. For user 600, several movies tie at a predicted 5.0 because only one of the 10 similar users rated each of them, so the top 5 among those ties is decided by ID order. A similarity-weighted average or a minimum number of ratings per movie would separate them.
 
 ---
 
@@ -232,9 +235,8 @@ Running it for several `k` values (for example 1, 2, 4, 8, 16) shows how quickly
 
 These are things worth knowing before reusing the code:
 
-- **Hard-coded inputs.** The target user (600), the movie ID cutoff (1000), `d = 5`, 30 iterations and the 58-column dimension in the clustering script are all set in the code.
-- **ID assumptions.** User rows are indexed with `userId - 2`, which only works for contiguous user IDs starting at 2.
-- **Speed.** Collaborative filtering uses plain Python loops over a 671 x 8,753 matrix, so item-based filtering in particular can take a while. (UV decomposition is vectorized and runs in about 15 seconds.)
+- **Settings in code.** The movie ID cutoff (1000), the 10 neighbours, `d = 5`, `λ = 10` and 30 iterations are set in the scripts.
+- **Many ties in collaborative filtering**, as described above.
 - **Best iteration is chosen on training RMSE.** A validation split would be a better way to pick the iteration and `λ`.
 - **Item-based scoring** uses a plain average of the user's ratings for similar movies instead of a similarity-weighted average.
 
@@ -242,8 +244,7 @@ These are things worth knowing before reusing the code:
 
 ## Ideas for improvement
 
-- Accept the user ID, `k`, `d`, iterations and file paths as command-line arguments.
-- Build the utility matrix with dictionaries for ID-to-index mapping instead of `userId - 2` and `list.index`.
+- Accept `d`, `λ`, the number of neighbours and the movie ID cutoff as command-line arguments.
 - Tune `d` and `λ` together on a validation split, or switch to alternating least squares (ALS) or SGD.
 - Use similarity-weighted averages in collaborative filtering.
 - Evaluate with RMSE on a held-out split of `ratings.txt`.

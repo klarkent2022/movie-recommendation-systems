@@ -9,14 +9,14 @@ LAMBDA = 10  # L2 regularization strength
 
 start = time.time()
 def get_datapoints(file_path):
-    lines = open(file_path, 'r').readlines()
-    lines = [line.split()[0] for line in lines]
-    lines = [line.split(',') for line in lines]
-    for line in lines:
-        line[0] = int(line[0])
-        line[1] = int(line[1])
-        line[2] = float(line[2])
-        line[3] = int(line[3])
+    lines = []
+    with open(file_path, 'r') as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            fields = line.split(',')
+            lines.append([int(fields[0]), int(fields[1]), float(fields[2]), int(fields[3])])
 
     users = sorted(set(line[0] for line in lines))
     movies = sorted(set(line[1] for line in lines))
@@ -26,10 +26,11 @@ def get_datapoints(file_path):
 
 def get_util_matrix(lines, users, movies):
     # Missing ratings are stored as inf; `known` marks the real ratings.
+    user_idx = {u: i for i, u in enumerate(users)}
     movie_idx = {m: j for j, m in enumerate(movies)}
     matrix = np.full([len(users), len(movies)], np.inf)
     for line in lines:
-        matrix[line[0] - 2, movie_idx[line[1]]] = line[2]
+        matrix[user_idx[line[0]], movie_idx[line[1]]] = line[2]
 
     known = np.isfinite(matrix)
     norm_matrix = np.copy(matrix)
@@ -97,21 +98,24 @@ def train(norm_matrix, U, V):
 def find_avrg(matrix):
     return np.mean(matrix[np.isfinite(matrix)])
 
-def predict(UV, movieList, filePath):
+def predict(UV, userList, movieList, filePath):
     testFile = open(filePath, 'r')
     dir = os.getcwd()
     folder_path = os.path.join(dir, "output.txt")
     saveFile = open(folder_path, 'w')
     avg = find_avrg(UV)
+    user_idx = {u: i for i, u in enumerate(userList)}
     movie_idx = {m: j for j, m in enumerate(movieList)}
 
     for lines in testFile:
+        if not lines.strip():
+            continue
         l = lines.strip().split(",")
         user = int(l[0])
         movie = int(l[1])
         timeStamp = l[3]
-        if movie in movie_idx:
-            pred = UV[user - 2, movie_idx[movie]]
+        if user in user_idx and movie in movie_idx:
+            pred = UV[user_idx[user], movie_idx[movie]]
         else:
             pred = avg
         saveFile.write(str(user) + "," + str(movie) + "," + str(pred) + "," + timeStamp + "\n")
@@ -119,6 +123,9 @@ def predict(UV, movieList, filePath):
     saveFile.close()
 
 
+if len(sys.argv) != 3:
+    print("Usage: python3 UV-decomposition.py <ratings_file> <test_file>", file=sys.stderr)
+    sys.exit(1)
 file_path = sys.argv[1]
 test_path = sys.argv[2]
 lines, users, movies = get_datapoints(file_path)
@@ -127,5 +134,5 @@ U, V = initialize(int(norm_matrix.shape[0]), int(norm_matrix.shape[1]), 5)
 UV = train(norm_matrix, U, V)
 UV += diff
 UV = np.clip(UV, 0.5, 5.0)
-predict(UV, movies, test_path)
+predict(UV, users, movies, test_path)
 end = time.time()
