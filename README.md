@@ -8,6 +8,10 @@ Three classic recommendation and clustering techniques implemented from scratch 
 | [`UV-decomposition.py`](UV-decomposition.py) | Matrix factorization (UV decomposition) | Predicts missing ratings for a test set |
 | [`clustering-spark.py`](clustering-spark.py) | K-means style clustering on Spark | Computes the average cluster diameter for a given `k` |
 
+<p align="center">
+  <img src="docs/overview.svg" alt="Overview: ratings.txt becomes a utility matrix, then user-based CF, item-based CF and UV decomposition" width="100%">
+</p>
+
 ---
 
 ## Table of contents
@@ -149,25 +153,34 @@ M  ≈  U · V        U: users x d,   V: d x movies,   d = 5
 
 Each user and each movie is described by `d = 5` latent factors, and a missing rating is predicted by the dot product of the user's and the movie's factor vectors.
 
+<p align="center">
+  <img src="docs/uv-decomposition.svg" alt="Diagram of a sparse ratings matrix M approximated by U times V" width="100%">
+</p>
+
 ### Steps
 
-1. **Build the utility matrix** with missing entries marked as `inf`.
-2. **Normalize** by subtracting each user's mean and then each movie's mean. The removed means are saved in a `diff` matrix so they can be added back later.
-3. **Initialize** `U` and `V` with zeros.
-4. **Train** for 30 iterations. Each iteration updates every element of `U` and then every element of `V` to the value that minimizes the squared error, holding everything else fixed (closed-form coordinate descent, as in *Mining of Massive Datasets*, Section 9.4):
+1. **Build the utility matrix** with missing entries marked as `inf` (a boolean mask of known ratings is used everywhere after this).
+2. **Normalize** by subtracting each user's mean and then each movie's mean, over known ratings only. The removed means are saved in a `diff` matrix so they can be added back later.
+3. **Initialize** `U` and `V` with small random values (normal, std 0.5, fixed seed).
+4. **Train** for 30 iterations. Each iteration updates every element of `U` and then every element of `V` to the value that minimizes the regularized squared error, holding everything else fixed (closed-form coordinate descent, as in *Mining of Massive Datasets*, Section 9.4, plus L2 regularization):
 
    ```
-   u_rs = Σ_j v_sj (m_rj − Σ_{k≠s} u_rk v_kj)  /  Σ_j v_sj²
+   u_rs = Σ_j v_sj (m_rj − Σ_{k≠s} u_rk v_kj)  /  (Σ_j v_sj² + λ)
    ```
 
-   where the sums only run over known ratings `m_rj`. The symmetric formula is used for `v_rs`.
+   where the sums only run over known ratings `m_rj`. The symmetric formula is used for `v_rs`. All users' `u_rs` for one factor `s` are independent of each other, so they are updated together with NumPy (same for each row of `V`), which makes a full run take about 15 seconds.
 5. **Pick the best iteration**: RMSE on the known entries is recorded after every iteration, and the `U·V` with the lowest RMSE is kept.
-6. **De-normalize** by adding `diff` back.
+6. **De-normalize** by adding `diff` back, then **clip** predictions to the valid 0.5 to 5 star range.
 7. **Predict** every pair in the test file. Movies never seen in training get the overall average prediction.
 
 ### Output
 
-Predictions are written to `output.txt` in the current directory, one line per test pair, built from the user ID, movie ID, predicted rating and the original timestamp.
+Predictions are written to `output.txt` in the current directory, one CSV line per test pair:
+
+```
+userId,movieId,predicted_rating,timestamp
+237,1209,4.44...,1109970597
+```
 
 ### Settings
 
@@ -175,7 +188,24 @@ Predictions are written to `output.txt` in the current directory, one line per t
 |---------|-------|-------|
 | Latent factors `d` | `5` | `initialize(..., 5)` |
 | Iterations | `30` | `train()` |
-| Initialization | zeros | `initialize()` (random normal init is commented out) |
+| Regularization `λ` | `10` | `LAMBDA` at the top of the file |
+| Initialization | normal(0, 0.5), seed 0 | `initialize()` |
+
+### How well it works
+
+To check the model, it was trained on the first 81,000 rows of `ratings.txt` and scored on the remaining 8,992 rows:
+
+<p align="center">
+  <img src="docs/uv-rmse.svg" alt="Line chart of held-out RMSE for lambda 0.1, 1, 5, 10 and 20, with baselines" width="100%">
+</p>
+
+| Model | Held-out RMSE |
+|-------|--------------:|
+| Predict the overall mean rating | 1.065 |
+| User mean + movie mean only (`diff`) | 0.935 |
+| UV decomposition, `λ = 10` | **0.924** |
+
+Without regularization the factors overfit movies that have only a handful of ratings and produce extreme predictions, which is why `λ` matters so much here.
 
 ---
 
@@ -204,10 +234,8 @@ These are things worth knowing before reusing the code:
 
 - **Hard-coded inputs.** The target user (600), the movie ID cutoff (1000), `d = 5`, 30 iterations and the 58-column dimension in the clustering script are all set in the code.
 - **ID assumptions.** User rows are indexed with `userId - 2`, which only works for contiguous user IDs starting at 2.
-- **Missing-value handling in UV decomposition.** Missing ratings are stored as `inf`, but normalization selects entries with `.nonzero()`, which also matches `inf`. That makes the row and column means infinite, so the normalized matrix can end up full of `inf`/`nan`. Using `np.isfinite(...)` (or a boolean mask of known ratings) for normalization and RMSE fixes this.
-- **Output formatting in UV decomposition.** The prediction line is written as `str(pred) + timeStamp` without a comma between them, and the timestamp still carries its newline, so `output.txt` lines need a separator added and the extra blank lines stripped to be valid CSV.
-- **Zero initialization.** With `U` and `V` starting at zero, the update denominators `Σ v_sj²` are zero on the first pass. The commented-out random initialization avoids this.
-- **Speed.** All three scripts use plain Python loops over large matrices (users x movies is about 671 x 8,753), so UV decomposition and item-based filtering can take a long time.
+- **Speed.** Collaborative filtering uses plain Python loops over a 671 x 8,753 matrix, so item-based filtering in particular can take a while. (UV decomposition is vectorized and runs in about 15 seconds.)
+- **Best iteration is chosen on training RMSE.** A validation split would be a better way to pick the iteration and `λ`.
 - **Item-based scoring** uses a plain average of the user's ratings for similar movies instead of a similarity-weighted average.
 
 ---
@@ -216,8 +244,7 @@ These are things worth knowing before reusing the code:
 
 - Accept the user ID, `k`, `d`, iterations and file paths as command-line arguments.
 - Build the utility matrix with dictionaries for ID-to-index mapping instead of `userId - 2` and `list.index`.
-- Fix the UV missing-value mask and output format, and use random initialization.
-- Vectorize the UV updates with NumPy, or switch to alternating least squares (ALS) or SGD with regularization.
+- Tune `d` and `λ` together on a validation split, or switch to alternating least squares (ALS) or SGD.
 - Use similarity-weighted averages in collaborative filtering.
 - Evaluate with RMSE on a held-out split of `ratings.txt`.
 
