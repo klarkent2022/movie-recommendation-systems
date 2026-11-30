@@ -1,0 +1,230 @@
+# Movie Recommendation Systems
+
+Three classic recommendation and clustering techniques implemented from scratch in Python with NumPy (and PySpark for clustering), applied to a MovieLens-style ratings dataset:
+
+| Script | Technique | What it does |
+|--------|-----------|--------------|
+| [`collaborative filtering.py`](collaborative%20filtering.py) | User-based and item-based collaborative filtering | Recommends the top 5 movies for a given user |
+| [`UV-decomposition.py`](UV-decomposition.py) | Matrix factorization (UV decomposition) | Predicts missing ratings for a test set |
+| [`clustering-spark.py`](clustering-spark.py) | K-means style clustering on Spark | Computes the average cluster diameter for a given `k` |
+
+---
+
+## Table of contents
+
+- [Repository structure](#repository-structure)
+- [Datasets](#datasets)
+- [Getting started](#getting-started)
+- [1. Collaborative filtering](#1-collaborative-filtering)
+- [2. UV decomposition](#2-uv-decomposition)
+- [3. Clustering with Spark](#3-clustering-with-spark)
+- [Known issues and limitations](#known-issues-and-limitations)
+- [Ideas for improvement](#ideas-for-improvement)
+- [References](#references)
+
+---
+
+## Repository structure
+
+```
+movie-recommendation-systems/
+├── collaborative filtering.py   # User-based + item-based CF recommendations
+├── UV-decomposition.py          # Rating prediction with UV matrix factorization
+├── clustering-spark.py          # PySpark clustering, average cluster diameter
+├── ratings.txt                  # Training ratings (89,992 rows)
+├── ratings_test.txt             # Test pairs with the rating left blank (10,000 rows)
+├── kmeans.txt                   # Points for the clustering script (4,601 x 58)
+└── README.md
+```
+
+---
+
+## Datasets
+
+### `ratings.txt`
+
+Comma-separated, one rating per line, in the MovieLens format:
+
+```
+userId,movieId,rating,timestamp
+199,1172,3.5,1068822207
+334,6377,4,1441198886
+```
+
+- **89,992 ratings**
+- **671 users** with IDs `2` to `672` (contiguous)
+- **8,753 distinct movies**
+- Ratings from `0.5` to `5.0` in steps of `0.5`
+
+The scripts map a user ID to a matrix row with `userId - 2`, so they rely on user IDs being contiguous and starting at 2.
+
+### `ratings_test.txt`
+
+Same format, with the rating field empty. These are the pairs `UV-decomposition.py` predicts:
+
+```
+237,1209,,1109970597
+204,1617,,1226321441
+```
+
+### `kmeans.txt`
+
+4,601 whitespace-separated points with 58 numeric values each (same shape as the UCI Spambase dataset). Used only by `clustering-spark.py`.
+
+---
+
+## Getting started
+
+### Requirements
+
+- Python 3.x
+- NumPy
+- PySpark (only for `clustering-spark.py`)
+
+```bash
+pip install numpy pyspark
+```
+
+### Clone
+
+```bash
+git clone https://github.com/klarkent2022/movie-recommendation-systems.git
+cd movie-recommendation-systems
+```
+
+---
+
+## 1. Collaborative filtering
+
+**File:** `collaborative filtering.py`
+
+```bash
+python3 "collaborative filtering.py" ratings.txt
+```
+
+The script builds a **utility matrix** (users x movies, `0` where a rating is missing), then normalizes it by subtracting each user's average rating from their known ratings. This removes the effect of generous vs. strict raters.
+
+It then produces recommendations for **user 600**, among movies with **ID 1000 or lower**, in two ways.
+
+### User-based
+
+1. Compute the **cosine similarity** between user 600's normalized rating vector and every other user's.
+2. Take the **10 most similar users**.
+3. For each candidate movie (ID up to 1000), predict a score as the **average rating** those 10 users gave it (ignoring users who did not rate it).
+4. Print the **top 5** movies.
+
+### Item-based
+
+1. For each candidate movie (ID up to 1000), compute the **cosine similarity** between its normalized rating column and every movie with **ID above 1000**.
+2. Take the **10 most similar movies**.
+3. Predict a score as the **average rating user 600 gave** to those similar movies.
+4. Print the **top 5** movies.
+
+### Output
+
+Ten lines: the first five are the user-based recommendations, the last five are item-based. Each line is a movie ID and its predicted score, separated by a tab:
+
+```
+<movieId>	<predicted score>
+...
+```
+
+To recommend for a different user, change `600` in the last block of the script.
+
+---
+
+## 2. UV decomposition
+
+**File:** `UV-decomposition.py`
+
+```bash
+python3 UV-decomposition.py ratings.txt ratings_test.txt
+```
+
+The idea is to approximate the (sparse) utility matrix `M` (users x movies) as the product of two thin matrices:
+
+```
+M  ≈  U · V        U: users x d,   V: d x movies,   d = 5
+```
+
+Each user and each movie is described by `d = 5` latent factors, and a missing rating is predicted by the dot product of the user's and the movie's factor vectors.
+
+### Steps
+
+1. **Build the utility matrix** with missing entries marked as `inf`.
+2. **Normalize** by subtracting each user's mean and then each movie's mean. The removed means are saved in a `diff` matrix so they can be added back later.
+3. **Initialize** `U` and `V` with zeros.
+4. **Train** for 30 iterations. Each iteration updates every element of `U` and then every element of `V` to the value that minimizes the squared error, holding everything else fixed (closed-form coordinate descent, as in *Mining of Massive Datasets*, Section 9.4):
+
+   ```
+   u_rs = Σ_j v_sj (m_rj − Σ_{k≠s} u_rk v_kj)  /  Σ_j v_sj²
+   ```
+
+   where the sums only run over known ratings `m_rj`. The symmetric formula is used for `v_rs`.
+5. **Pick the best iteration**: RMSE on the known entries is recorded after every iteration, and the `U·V` with the lowest RMSE is kept.
+6. **De-normalize** by adding `diff` back.
+7. **Predict** every pair in the test file. Movies never seen in training get the overall average prediction.
+
+### Output
+
+Predictions are written to `output.txt` in the current directory, one line per test pair, built from the user ID, movie ID, predicted rating and the original timestamp.
+
+### Settings
+
+| Setting | Value | Where |
+|---------|-------|-------|
+| Latent factors `d` | `5` | `initialize(..., 5)` |
+| Iterations | `30` | `train()` |
+| Initialization | zeros | `initialize()` (random normal init is commented out) |
+
+---
+
+## 3. Clustering with Spark
+
+**File:** `clustering-spark.py`
+
+```bash
+spark-submit clustering-spark.py kmeans.txt <k>
+# or
+python3 clustering-spark.py kmeans.txt <k>
+```
+
+1. Load the points and pick `k` initial centroids with the **farthest-first** heuristic (start with the first point, then repeatedly add the point farthest from its nearest chosen centroid).
+2. Broadcast the centroids and, in Spark, assign each point to its closest centroid.
+3. Group points by cluster and compute each cluster's **diameter** (the largest distance between two of its points).
+4. Print the **average diameter** over all clusters.
+
+Running it for several `k` values (for example 1, 2, 4, 8, 16) shows how quickly clusters get tighter, which helps pick a sensible `k`. This script is the same as the one in the [k-means-clustering-using-spark](https://github.com/klarkent2022/k-means-clustering-using-spark) repository, which has more detail.
+
+---
+
+## Known issues and limitations
+
+These are things worth knowing before reusing the code:
+
+- **Hard-coded inputs.** The target user (600), the movie ID cutoff (1000), `d = 5`, 30 iterations and the 58-column dimension in the clustering script are all set in the code.
+- **ID assumptions.** User rows are indexed with `userId - 2`, which only works for contiguous user IDs starting at 2.
+- **Missing-value handling in UV decomposition.** Missing ratings are stored as `inf`, but normalization selects entries with `.nonzero()`, which also matches `inf`. That makes the row and column means infinite, so the normalized matrix can end up full of `inf`/`nan`. Using `np.isfinite(...)` (or a boolean mask of known ratings) for normalization and RMSE fixes this.
+- **Output formatting in UV decomposition.** The prediction line is written as `str(pred) + timeStamp` without a comma between them, and the timestamp still carries its newline, so `output.txt` lines need a separator added and the extra blank lines stripped to be valid CSV.
+- **Zero initialization.** With `U` and `V` starting at zero, the update denominators `Σ v_sj²` are zero on the first pass. The commented-out random initialization avoids this.
+- **Speed.** All three scripts use plain Python loops over large matrices (users x movies is about 671 x 8,753), so UV decomposition and item-based filtering can take a long time.
+- **Item-based scoring** uses a plain average of the user's ratings for similar movies instead of a similarity-weighted average.
+
+---
+
+## Ideas for improvement
+
+- Accept the user ID, `k`, `d`, iterations and file paths as command-line arguments.
+- Build the utility matrix with dictionaries for ID-to-index mapping instead of `userId - 2` and `list.index`.
+- Fix the UV missing-value mask and output format, and use random initialization.
+- Vectorize the UV updates with NumPy, or switch to alternating least squares (ALS) or SGD with regularization.
+- Use similarity-weighted averages in collaborative filtering.
+- Evaluate with RMSE on a held-out split of `ratings.txt`.
+
+---
+
+## References
+
+- J. Leskovec, A. Rajaraman, J. D. Ullman, *Mining of Massive Datasets*, Chapter 9: Recommendation Systems, and Chapter 7: Clustering.
+- F. M. Harper, J. A. Konstan, "The MovieLens Datasets: History and Context", 2015.
+- Y. Koren, R. Bell, C. Volinsky, "Matrix Factorization Techniques for Recommender Systems", 2009.
